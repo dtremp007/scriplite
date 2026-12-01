@@ -25,6 +25,7 @@ const PAREN_WIDTH: usize = 25;
 const DIALOGUE_X: f32 = 180.0;
 const DIALOGUE_WIDTH: usize = 35;
 const RIGHT_MARGIN: f32 = 540.0;
+const CENTRED_X: f32 = 320.0;
 const DUAL_LEFT_CUE_X: f32 = 162.0;
 const DUAL_LEFT_X: f32 = 108.0;
 const DUAL_RIGHT_CUE_X: f32 = 396.0;
@@ -238,6 +239,20 @@ fn screenplay() -> Layout {
         ],
     );
     s.action("She fits the brass key into the lock. It turns.");
+    // Spelled-out, all-caps lines sit at the dialogue position directly under
+    // the cue, a parenthetical and a dialogue line; they are still speech.
+    s.dialogue(
+        "DEV",
+        &[
+            Paren("reading the engraving"),
+            Speech("K-E-Y-H-O-L-E?"),
+            Speech("Spell it for me."),
+            Speech("H-A-R-R-O-W."),
+        ],
+    );
+    // A centred, uppercase line right of the cue column is not a cue.
+    s.line(CENTRED_X, "END SCENE");
+    s.blank();
     s.transition("FADE OUT.");
     s
 }

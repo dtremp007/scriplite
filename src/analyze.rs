@@ -61,9 +61,11 @@ pub fn analyze_extracted(
     let mut all_runs = Vec::new();
     let mut claimed: BTreeSet<(usize, i32, i32)> = BTreeSet::new();
 
-    for page in &document.pages {
-        let rows = cluster_page(page);
-        let (page_blocks, page_diagnostics) = parse_page(page, &rows);
+    let page_rows = document.pages.iter().map(cluster_page).collect::<Vec<_>>();
+    let cue_x = dominant_cue_x(&document, &page_rows);
+
+    for (page, rows) in document.pages.iter().zip(page_rows) {
+        let (page_blocks, page_diagnostics) = parse_page(page, &rows, cue_x);
         for block in &page_blocks {
             for run in &block.runs {
                 claimed.insert(run_identity(run));
@@ -74,7 +76,7 @@ pub fn analyze_extracted(
         all_runs.extend(rows.into_iter().flat_map(|row| row.runs));
     }
 
-    validate_unclaimed_dialogue(&document, &all_runs, &claimed, &mut diagnostics);
+    validate_unclaimed_dialogue(&document, &all_runs, &claimed, cue_x, &mut diagnostics);
     validate_block_overlaps(&blocks, &mut diagnostics);
     attach_printed_pages(&document, &all_runs, &mut diagnostics);
 
@@ -345,7 +347,11 @@ fn build_run(
     }
 }
 
-fn parse_page(page: &ExtractedPage, rows: &[Row]) -> (Vec<DialogueBlock>, Vec<Diagnostic>) {
+fn parse_page(
+    page: &ExtractedPage,
+    rows: &[Row],
+    cue_x: Option<f32>,
+) -> (Vec<DialogueBlock>, Vec<Diagnostic>) {
     let mut diagnostics = Vec::new();
     let mut cues = Vec::new();
     for (row_index, row) in rows.iter().enumerate() {
@@ -389,7 +395,12 @@ fn parse_page(page: &ExtractedPage, rows: &[Row]) -> (Vec<DialogueBlock>, Vec<Di
         } else if left.is_some() || right.is_some() {
             let (run_index, run) = left.or(right).unwrap();
             let lane = lane_for_x(run.bounds.x0, page.width).unwrap();
-            if has_following_content(rows, row_index, lane, page.width) {
+            // Uppercase text at the dialogue position that directly follows a
+            // cue, parenthetical or dialogue line is the speaker's own line
+            // (e.g. a spelled-out word), not the cue of a dual-dialogue lane.
+            if !continues_speech(rows, row_index, page.width)
+                && has_following_content(rows, row_index, lane, page.width)
+            {
                 diagnostics.push(Diagnostic::error(
                     "E_MALFORMED_DUAL_DIALOGUE",
                     Some(page.number),
@@ -422,7 +433,7 @@ fn parse_page(page: &ExtractedPage, rows: &[Row]) -> (Vec<DialogueBlock>, Vec<Di
                     run_index,
                     lane: DialogueLane::Main,
                 });
-            } else if page.number > 1 {
+            } else if page.number > 1 && !is_offset_transition(run, cue_x, page.width) {
                 diagnostics.push(Diagnostic::error(
                     "E_CUE_LIKE_ACTION",
                     Some(page.number),
@@ -483,6 +494,59 @@ fn parse_page(page: &ExtractedPage, rows: &[Row]) -> (Vec<DialogueBlock>, Vec<Di
         }
     }
     (blocks, diagnostics)
+}
+
+/// True when the row directly below a speech element (no blank line between)
+/// belongs to that speech: the row above is a main-lane cue, a parenthetical
+/// or dialogue, and nothing on it sits in the right half of the page.
+fn continues_speech(rows: &[Row], row_index: usize, width: f32) -> bool {
+    let Some(previous) = row_index.checked_sub(1).and_then(|index| rows.get(index)) else {
+        return false;
+    };
+    let (Some(first), Some(current)) = (previous.runs.first(), rows[row_index].runs.first()) else {
+        return false;
+    };
+    let line_gap = first.baseline - current.baseline;
+    if line_gap <= 0.0 || line_gap > current.font_size * 1.6 {
+        return false;
+    }
+    if previous.runs.iter().any(|run| run.bounds.x0 / width >= 0.5) {
+        return false;
+    }
+    previous.runs.iter().any(|run| {
+        let is_main_cue = cue_text_shape(&run.text)
+            && lane_for_x(run.bounds.x0, width) == Some(DialogueLane::Main);
+        is_main_cue || content_for_lane(run, DialogueLane::Main, width)
+    })
+}
+
+/// The x position of the cue column: the median start of main-lane cues that
+/// are followed by dialogue anywhere in the document.
+fn dominant_cue_x(document: &ExtractedDocument, page_rows: &[Vec<Row>]) -> Option<f32> {
+    let mut positions = Vec::new();
+    for (page, rows) in document.pages.iter().zip(page_rows) {
+        for (row_index, row) in rows.iter().enumerate() {
+            for run in &row.runs {
+                if lane_for_x(run.bounds.x0, page.width) == Some(DialogueLane::Main)
+                    && cue_text_shape(&run.text)
+                    && !is_continuation_marker(&run.text)
+                    && !contains_group_separator(&run.text)
+                    && has_following_content(rows, row_index, DialogueLane::Main, page.width)
+                {
+                    positions.push(run.bounds.x0);
+                }
+            }
+        }
+    }
+    positions.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    positions.get(positions.len() / 2).copied()
+}
+
+/// Uppercase text that starts clearly to the right of the document's cue
+/// column (right-aligned or centred, like "END SCENE") is a transition-style
+/// element, not a cue.
+fn is_offset_transition(run: &VisualRun, cue_x: Option<f32>, width: f32) -> bool {
+    cue_x.is_some_and(|cue_x| run.bounds.x0 > cue_x + width * 0.03)
 }
 
 fn cue_text_shape(text: &str) -> bool {
@@ -555,6 +619,7 @@ fn validate_unclaimed_dialogue(
     document: &ExtractedDocument,
     runs: &[VisualRun],
     claimed: &BTreeSet<(usize, i32, i32)>,
+    cue_x: Option<f32>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let pages_with_blocks = claimed.iter().map(|item| item.0).collect::<BTreeSet<_>>();
@@ -592,7 +657,7 @@ fn validate_unclaimed_dialogue(
             ));
         } else if (0.48..=0.75).contains(&ratio)
             && !outside_body
-            && !looks_like_transition(&run.text)
+            && !is_transition(run, cue_x, page.width)
         {
             diagnostics.push(Diagnostic::error(
                 "E_UNEXPLAINED_COLUMN",
@@ -603,6 +668,11 @@ fn validate_unclaimed_dialogue(
             ));
         }
     }
+}
+
+fn is_transition(run: &VisualRun, cue_x: Option<f32>, width: f32) -> bool {
+    looks_like_transition(&run.text)
+        || (cue_text_shape(&run.text) && is_offset_transition(run, cue_x, width))
 }
 
 fn looks_like_transition(text: &str) -> bool {

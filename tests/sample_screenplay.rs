@@ -22,7 +22,7 @@ const SAMPLE: &str = "public/sample-screenplay.pdf";
 
 /// (name, cue blocks, dual blocks, highlighted visual lines), in script order.
 const EXPECTED: [(&str, usize, usize, usize); 3] = [
-    ("DEV", 6, 1, 25),
+    ("DEV", 7, 1, 30),
     ("MARA", 5, 1, 17),
     ("CONDUCTOR", 1, 0, 3),
 ];
@@ -85,6 +85,30 @@ fn sample_detection_matches_expected_counts() {
             .iter()
             .any(|block| block.page == 1 && block.runs.iter().any(|run| run.text == "(MORE)"))
     );
+}
+
+#[test]
+fn all_caps_dialogue_belongs_to_the_speaker_and_centred_text_is_not_a_cue() {
+    let _guard = lock();
+    let Some(engine) = bind_engine() else {
+        return;
+    };
+    let analysis = analyze_pdf(&engine, &fixture(SAMPLE)).unwrap();
+    assert!(analysis.report.valid, "{:?}", analysis.report.diagnostics);
+    let block = analysis
+        .blocks
+        .iter()
+        .find(|block| block.runs.iter().any(|run| run.text == "K-E-Y-H-O-L-E?"))
+        .expect("block with spelled-out dialogue");
+    assert_eq!(block.character_key, "DEV");
+    assert_eq!(block.lane, DialogueLane::Main);
+    let texts = block.runs.iter().map(|run| run.text.as_str());
+    assert!(texts.clone().any(|text| text == "H-A-R-R-O-W."));
+    assert!(!texts.clone().any(|text| text == "END SCENE"));
+    // Neither the spelled-out lines nor "END SCENE" become cues of their own.
+    assert!(analysis.blocks.iter().all(|block| {
+        !block.cue_text.starts_with("END") && !block.cue_text.starts_with("H-A-R")
+    }));
 }
 
 #[test]
