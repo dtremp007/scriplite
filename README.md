@@ -99,11 +99,10 @@ scriplite inspect "Dee Clock - 2026-07-25.pdf"
 scriplite inspect "Dee Clock - 2026-07-25.pdf" --json report.json
 ```
 
-Generate all individual speakers:
+Generate all individual speakers into the current directory:
 
 ```sh
-scriplite generate "Dee Clock - 2026-07-25.pdf" \
-  --output-dir highlighted
+scriplite generate "Dee Clock - 2026-07-25.pdf"
 ```
 
 Generate selected speakers or choose another RGB color:

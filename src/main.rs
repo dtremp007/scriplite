@@ -28,7 +28,7 @@ enum Command {
         /// Screenplay PDF with a usable text layer.
         input: PathBuf,
         /// Destination directory for the complete generated batch.
-        #[arg(long, value_name = "DIR")]
+        #[arg(long, value_name = "DIR", default_value = ".")]
         output_dir: PathBuf,
         /// Character to generate; repeat to select more than one.
         #[arg(long, value_name = "NAME")]
