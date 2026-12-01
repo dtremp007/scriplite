@@ -8,6 +8,8 @@ mod common;
 mod generator;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
 
 use scriplite::batch::{GenerateOptions, generate};
 use scriplite::model::{DialogueLane, GenerationManifest};
@@ -129,6 +131,46 @@ fn sample_generates_every_speaker_with_text_preserved() {
 
     let collision = generate(&engine, &options).unwrap_err();
     assert!(matches!(collision, AppError::Collision(_)));
+}
+
+#[test]
+fn generate_writes_to_the_current_directory_by_default() {
+    let _guard = lock();
+    let Some(engine) = bind_engine() else {
+        return;
+    };
+    // A read-only parent, like `/` above a Docker volume mounted at /work,
+    // shows the batch is staged inside the current directory.
+    let temporary = tempfile::tempdir().unwrap();
+    let show = temporary.path().join("show");
+    fs::create_dir(&show).unwrap();
+    let set_mode =
+        |mode| fs::set_permissions(temporary.path(), fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o555);
+    let output = Command::new(env!("CARGO_BIN_EXE_scriplite"))
+        .arg("generate")
+        .arg(fixture(SAMPLE))
+        .current_dir(&show)
+        .env("PDFIUM_LIB_PATH", engine.library_path())
+        .output()
+        .unwrap();
+    set_mode(0o755);
+    assert!(output.status.success(), "{output:?}");
+
+    let mut names = fs::read_dir(&show)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "sample-screenplay (Conductor).pdf",
+            "sample-screenplay (Dev).pdf",
+            "sample-screenplay (Mara).pdf",
+            "sample-screenplay.manifest.json",
+        ]
+    );
 }
 
 #[test]

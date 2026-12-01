@@ -102,16 +102,16 @@ pub fn generate(
         }
     }
 
-    let parent = parent_dir(output_dir);
-    fs::create_dir_all(parent).map_err(|source| AppError::OutputIo {
-        path: parent.to_path_buf(),
+    let staging_root = staging_root(output_dir);
+    fs::create_dir_all(staging_root).map_err(|source| AppError::OutputIo {
+        path: staging_root.to_path_buf(),
         source,
     })?;
     let staging = Builder::new()
         .prefix(".scriplite-staging-")
-        .tempdir_in(parent)
+        .tempdir_in(staging_root)
         .map_err(|source| AppError::OutputIo {
-            path: parent.to_path_buf(),
+            path: staging_root.to_path_buf(),
             source,
         })?;
     let mut generated_files = Vec::new();
@@ -343,9 +343,20 @@ fn parent_dir(path: &Path) -> &Path {
     }
 }
 
+/// Stages inside an existing output directory, so committing renames files
+/// within it even when its parent is read-only or another filesystem (such as
+/// the current directory on a Docker volume), and beside a new one, which the
+/// commit renames into place.
+fn staging_root(output_dir: &Path) -> &Path {
+    if output_dir.is_dir() {
+        output_dir
+    } else {
+        parent_dir(output_dir)
+    }
+}
+
 fn recover_transactions(output_dir: &Path) -> Result<(), AppError> {
-    let parent = parent_dir(output_dir);
-    let Ok(entries) = fs::read_dir(parent) else {
+    let Ok(entries) = fs::read_dir(staging_root(output_dir)) else {
         return Ok(());
     };
     for entry in entries.flatten() {
@@ -460,7 +471,7 @@ mod tests {
         fs::write(output.join("one.pdf"), b"replacement").unwrap();
         let staging = Builder::new()
             .prefix(".scriplite-staging-")
-            .tempdir_in(root.path())
+            .tempdir_in(&output)
             .unwrap();
         let staging_path = staging.keep();
         fs::create_dir(staging_path.join(".backup")).unwrap();
